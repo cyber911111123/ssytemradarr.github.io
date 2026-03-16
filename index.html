@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <title>Siber Intelligence v15 | Dual Camera Scanner</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/pose-detection"></script>
+    <style>
+        body { background: #000; margin: 0; overflow: hidden; font-family: 'Consolas', monospace; }
+        #wrapper { position: relative; width: 100vw; height: 100vh; }
+        
+        /* Kamera Görüntüsü */
+        video { 
+            position: absolute; width: 100%; height: 100%; object-fit: cover; 
+            opacity: 0.9; filter: contrast(1.1) brightness(1.0);
+        }
+
+        /* Ön kamera için yansıtma sınıfı */
+        .mirror { transform: scaleX(-1); }
+
+        canvas { position: absolute; width: 100%; height: 100%; z-index: 10; }
+        
+        /* Kontrol Paneli */
+        .hud-v15 {
+            position: absolute; top: 20px; left: 20px; color: #00ff41;
+            background: rgba(0, 20, 0, 0.85); padding: 15px; border: 1px solid #00ff41;
+            font-size: 11px; z-index: 100;
+        }
+
+        button {
+            background: #00ff41; color: black; border: none; padding: 10px;
+            cursor: pointer; font-family: 'Consolas'; font-weight: bold; margin-top: 10px;
+        }
+    </style>
+</head>
+<body>
+
+<div class="hud-v15">
+    [SYSTEM_V15_DUAL_CAM]<br>
+    MODE: <span id="cam-mode">FRONT</span><br>
+    TARGETS: <span id="target-count" style="color:#ff0055">0</span><br>
+    <button onclick="switchCamera()">KAMERA DEGISTIR</button>
+</div>
+
+<div id="wrapper">
+    <video id="video" playsinline muted></video>
+    <canvas id="output"></canvas>
+</div>
+
+<script>
+    const video = document.getElementById('video');
+    const canvas = document.getElementById('output');
+    const ctx = canvas.getContext('2d');
+    const targetCountEl = document.getElementById('target-count');
+    const camModeText = document.getElementById('cam-mode');
+
+    let objModel, poseModel;
+    let currentFacingMode = "user"; // "user" = ön, "environment" = arka
+
+    async function init(facingMode) {
+        // Eğer varsa eski yayını durdur
+        if (video.srcObject) {
+            video.srcObject.getTracks().forEach(track => track.stop());
+        }
+
+        try {
+            const stream = await navigator.mediaDevices.getUserMedia({ 
+                video: { 
+                    facingMode: facingMode,
+                    width: 1280, 
+                    height: 720 
+                } 
+            });
+            video.srcObject = stream;
+            
+            // Ön kamerada görüntüyü yansıt, arka kamerada düz bırak
+            if (facingMode === "user") {
+                video.classList.add('mirror');
+                canvas.style.transform = "scaleX(-1)";
+            } else {
+                video.classList.remove('mirror');
+                canvas.style.transform = "scaleX(1)";
+            }
+
+            await video.play();
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+
+            if (!objModel) objModel = await cocoSsd.load();
+            if (!poseModel) poseModel = await poseDetection.createDetector(
+                poseDetection.SupportedModels.MoveNet,
+                { modelType: poseDetection.movenet.modelType.MULTIPOSE_LIGHTNING }
+            );
+
+            detect();
+        } catch (err) {
+            console.error("Kamera hatası:", err);
+            alert("Kameraya erişilemedi!");
+        }
+    }
+
+    function switchCamera() {
+        currentFacingMode = (currentFacingMode === "user") ? "environment" : "user";
+        camModeText.innerText = (currentFacingMode === "user") ? "FRONT" : "BACK (REAR)";
+        init(currentFacingMode);
+    }
+
+    function drawESP(x, y, w, h, label, color) {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 3;
+        ctx.strokeRect(x, y, w, h);
+        
+        ctx.fillStyle = color;
+        ctx.fillRect(x, y - 20, label.length * 10 + 40, 20);
+        ctx.fillStyle = "black";
+        ctx.font = "bold 12px Consolas";
+        ctx.fillText(`${label.toUpperCase()}`, x + 5, y - 5);
+    }
+
+    async function detect() {
+        const [objects, poses] = await Promise.all([
+            objModel.detect(video),
+            poseModel.estimatePoses(video)
+        ]);
+
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        targetCountEl.innerText = objects.length + poses.length;
+
+        // 1. OBJELER (Uçak, Araba, Drone vb.)
+        objects.forEach(obj => {
+            if (obj.score > 0.45) {
+                let color = "#00e5ff";
+                if (['airplane', 'bird'].includes(obj.class)) color = "#ff0055";
+                drawESP(obj.bbox[0], obj.bbox[1], obj.bbox[2], obj.bbox[3], obj.class, color);
+            }
+        });
+
+        // 2. İNSANLAR (Wallhack)
+        poses.forEach((pose, i) => {
+            const kps = pose.keypoints;
+            if (kps[0].score > 0.35) {
+                ctx.strokeStyle = "#00ff41";
+                ctx.lineWidth = 2;
+                const pairs = poseDetection.util.getAdjacentPairs(poseDetection.SupportedModels.MoveNet);
+                pairs.forEach(([i, j]) => {
+                    if (kps[i].score > 0.35 && kps[j].score > 0.35) {
+                        ctx.beginPath();
+                        ctx.moveTo(kps[i].x, kps[i].y);
+                        ctx.lineTo(kps[j].x, kps[j].y);
+                        ctx.stroke();
+                    }
+                });
+            }
+        });
+
+        requestAnimationFrame(detect);
+    }
+
+    window.onload = () => init("user");
+</script>
+</body>
+</html>
